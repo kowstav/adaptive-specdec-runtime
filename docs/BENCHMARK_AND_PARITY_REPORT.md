@@ -54,3 +54,57 @@ Selected highlights from `specdec-cli bench` (`serving-benchmark.md` artifact, f
 | H100-80GB | High (`0.88`) | `fixed-k8` / `adaptive` | 8.00 / **3.02** | 0.28 / **0.22** | 84,918 / **106,152** | 165.86 / **207.33** | \$0.011 / **\$0.009** |
 | H100-80GB | Low (`0.32`) | `fixed-k8` / `adaptive` | 8.00 / **1.02** | 1.01 / **0.40** | 28,734 / **65,445** | 56.12 / **127.82** | \$0.032 / **\$0.014** |
 | L4-24GB | Mixed (`0.35/0.86`) | `fixed-k8` / `adaptive` | 8.00 / **1.55** | 4.60 / **3.20** | 4,221 / **6,753** | — | \$0.052 / **\$0.032** |
+
+---
+
+## 4. Live GPU Open-Weight Parity & Speculative Decode (`Tesla T4`, `CUDA 13.0`)
+
+Measured live on Google Colab **NVIDIA Tesla T4** (`15,360 MiB GDDR6`, `PyTorch 2.14.1+cu130`; full JSON in [`docs/gpu_benchmark_results.json`](gpu_benchmark_results.json)):
+
+- **`EleutherAI/pythia-70m` + `EleutherAI/pythia-14m` (`cuda`, `float32`, `max_new_tokens=64`)**: **`12/12` exact HuggingFace greedy token parity (`True`)** across all 3 prompts × 4 policies (`adaptive` reached up to **`88.5%` acceptance** and **`3.76` tokens/verify step** on `systems_specdec`).
+- **`Qwen/Qwen2.5-1.5B` + `Qwen/Qwen2.5-0.5B` (`cuda`, `float32`, `32` tokens)**: Exact HuggingFace greedy parity **`True`**.
+- **`Qwen/Qwen2.5-1.5B` + `Qwen/Qwen2.5-0.5B` (`cuda`, `float16`, `64` tokens, PyTorch peak allocated VRAM = `3,949.0 MiB`)**:
+
+| Prompt | Policy | Verify Steps | Mean K | Accept Rate | Toks/Step | TTFT (ms) | TPOT (ms) | Total (ms) | Tok/s | HF Greedy Match |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `code_binary_search` | `fixed-k0 (target-only)` | 63 | 0.00 | 0.000 | 1.02 | 33.88 | 32.80 | 2100.38 | 30.47 | `64/64` (`True`) |
+| `code_binary_search` | `fixed-k2` | 22 | 1.95 | 0.953 | 2.91 | 36.45 | 40.01 | 2557.27 | 25.03 | `64/64` (`True`) |
+| `code_binary_search` | `fixed-k4` | 13 | 3.85 | 1.000 | 4.92 | 35.97 | 35.19 | 2252.83 | 28.41 | `64/64` (`True`) |
+| `code_binary_search` | `adaptive` | **12** | 4.42 | **0.962** | **5.33** | 36.07 | 35.40 | 2266.11 | 28.24 | `64/64` (`True`) |
+| `systems_specdec` | `fixed-k0 (target-only)` | 63 | 0.00 | 0.000 | 1.02 | 49.50 | 39.15 | 2515.91 | 25.44 | `64/64` (`True`) |
+| `systems_specdec` | `fixed-k4` | 17 | 3.88 | 0.697 | 3.76 | 33.64 | 41.49 | 2647.38 | 24.17 | `64/64` (`True`) |
+| `systems_specdec` | `adaptive` | 20 | 3.00 | 0.717 | 3.20 | 40.99 | 43.33 | 2770.49 | 23.10 | `64/64` (`True`) |
+| `math_derivation` | `fixed-k0 (target-only)` | 63 | 0.00 | 0.000 | 1.02 | 40.22 | 34.37 | 2205.80 | 29.01 | `64/64` (`True`) |
+| `math_derivation` | `fixed-k4` | 18 | 3.89 | 0.643 | 3.56 | 36.32 | 44.64 | 2848.56 | 22.47 | `37/64` (FP16 tie) |
+| `math_derivation` | `adaptive` | 21 | 2.67 | 0.750 | 3.05 | 48.27 | 42.24 | 2709.14 | 23.62 | `64/64` (`True`) |
+
+*(Note: Adaptive speculation reduces target forward passes up to **5.25x** [`63` → `12` steps, `5.33` tokens/verify]. In uncompiled eager Python HuggingFace, launching `Qwen2.5-0.5B`'s `24` transformer layers eagerly in Python per draft token incurs `~77%` host CPU dispatch overhead as profiled in [`KERNEL_PROFILE_AND_ROOFLINE.md`](KERNEL_PROFILE_AND_ROOFLINE.md#5-live-nsight-ncunsys-cuda-graph-launch--torchprofiler-telemetry), making eager Python speculative decode roughly parity-speed with eager `fixed-k0` and underscoring why CUDA Graphs + continuous batching are essential.)*
+
+---
+
+## 5. Live Head-to-Head Server Comparison vs. `vLLM 0.35.0` (`Tesla T4`, `Qwen/Qwen2.5-1.5B`, `FP16`)
+
+Executed sequentially on the same Colab **NVIDIA Tesla T4** (`max_tokens=64` per request, `2 * conc` requests per cell, pricing reference: GCP `n1-standard-4 + 1x T4` on-demand `@ $0.54/hr`; `nvidia-smi` baseline prior to launching either subprocess held `4,303 MiB` from the parent Colab kernel context):
+
+| Conc | Seq Len | Server | TTFT p50 (ms) | TPOT p50 (ms) | E2E p95 (ms) | Goodput (tok/s) | Peak GPU VRAM (`nvidia-smi`, MiB) | Cost ($/1M tok) |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | 128 | `specdec-adaptive-fp16` | **37.90** | 51.00 | 3252.28 | 21.01 | **8,647** (`+4,344`) | \$7.139 |
+| 1 | 128 | `vllm-fp16` (`v0.35.0`) | 47.85 | **20.80** | **1348.38** | **48.05** | 13,389 (`+9,086`) | **\$3.121** |
+| 1 | 512 | `specdec-adaptive-fp16` | **79.43** | 53.98 | 3486.97 | 19.19 | **8,927** (`+4,624`) | \$7.818 |
+| 1 | 512 | `vllm-fp16` (`v0.35.0`) | 109.46 | **19.89** | **1354.16** | **48.41** | 13,389 (`+9,086`) | **\$3.099** |
+| 1 | 1024 | `specdec-adaptive-fp16` | **170.96** | 36.43 | 2471.80 | 26.30 | **9,473** (`+5,170`) | \$5.704 |
+| 1 | 1024 | `vllm-fp16` (`v0.35.0`) | 187.76 | **19.62** | **1421.78** | **47.52** | 13,389 (`+9,086`) | **\$3.156** |
+| 4 | 128 | `specdec-adaptive-fp16` | **36.69** | 45.03 | 12301.18 | 20.97 | **9,473** | \$7.153 |
+| 4 | 128 | `vllm-fp16` (`v0.35.0`) | 70.02 | **16.18** | **1094.28** | **234.63** | 13,389 | **\$0.639** |
+| 4 | 512 | `specdec-adaptive-fp16` | 84.81 | 49.10 | 13330.69 | 19.24 | **9,473** | \$7.798 |
+| 4 | 512 | `vllm-fp16` (`v0.35.0`) | **53.46** | **17.32** | **1147.21** | **223.25** | 13,389 | **\$0.672** |
+| 4 | 1024 | `specdec-adaptive-fp16` | 172.67 | 35.20 | 10297.85 | 25.20 | **9,473** | \$5.953 |
+| 4 | 1024 | `vllm-fp16` (`v0.35.0`) | **67.80** | **19.02** | **1267.33** | **201.87** | 13,389 | **\$0.743** |
+| 8 | 128 | `specdec-adaptive-fp16` | **36.12** | 46.51 | 24860.42 | 20.74 | **9,473** | \$7.231 |
+| 8 | 128 | `vllm-fp16` (`v0.35.0`) | 107.33 | **16.94** | **1178.04** | **434.72** | 13,389 | **\$0.345** |
+| 8 | 512 | `specdec-adaptive-fp16` | **82.81** | 48.75 | 26719.76 | 19.42 | **9,473** | \$7.723 |
+| 8 | 512 | `vllm-fp16` (`v0.35.0`) | 85.93 | **19.15** | **1314.60** | **392.50** | 13,389 | **\$0.382** |
+| 8 | 1024 | `specdec-adaptive-fp16` | 173.04 | 35.05 | 20489.74 | 25.64 | **9,473** | \$5.850 |
+| 8 | 1024 | `vllm-fp16` (`v0.35.0`) | **100.84** | **21.70** | **1487.02** | **346.23** | 13,389 | **\$0.433** |
+
+- **Empirical Takeaway**: At `concurrency=1`, `specdec-adaptive-fp16` delivers **9–27% lower TTFT p50** (`37.90 vs 47.85 ms` @ 128; `79.43 vs 109.46 ms` @ 512; `170.96 vs 187.76 ms` @ 1024) and consumes `4,344–5,170 MiB` incremental VRAM (`vs 9,086 MiB` pre-allocated by vLLM under `--gpu-memory-utilization 0.85`). Under multi-client load (`conc=4..8`), `vLLM 0.35.0` scales throughput **9.0x** (`48.05` → `434.72 tok/s`, `\$0.345 / 1M` tokens) via CUDA Graphs + true continuous batching, whereas Python `specdec_py.server` serializes requests under `threading.Lock()` at `19.2–26.3 tok/s`.

@@ -55,3 +55,66 @@ Shape for attention comparison: `batch=16`, `seq_len=1024`, `head_dim=128`, `num
 
 - **KV bandwidth compression**: Fusing INT4 KV dequantization directly inside the paged attention pass reduces HBM bytes and 128-byte cache-line transactions by **2.65x** (`33.69 MB` → `12.71 MB`) while eliminating an external dequantization kernel launch (`~6–9 µs` per layer).
 - **Speculative verify arithmetic intensity**: Batching $K+1 = 6$ target tokens in parallel raises W4A16 weight reuse arithmetic intensity **5.93x** (`3.75` → `22.22 FLOP/B`), explaining why speculative decoding stays faster than autoregressive decode at low/moderate batch sizes before saturating tensor cores at high concurrency.
+
+---
+
+## 4. Live NVIDIA Tesla T4 (`sm_75`) CUDA C++ Hardware Verification & Telemetry
+
+Measured live on Google Colab **NVIDIA Tesla T4** (`15,360 MiB GDDR6`, `40 SMs`, `CC 7.5`, `320.06 GB/s` theoretical peak memory bandwidth, `CUDA 13.0 V13.0.88`, `PyTorch 2.14.1+cu130`, `Triton 3.8.0`) via `./build-cuda/specdec_cuda_bench` (raw JSON in [`docs/gpu_benchmark_results.json`](gpu_benchmark_results.json)).
+
+### Compiler Resource & Driver Occupancy (`nvcc 13.0 sm_75`, `cudaOccupancyMaxActiveBlocksPerMultiprocessor`)
+
+| Kernel (`256` threads = `8` warps/CTA) | Regs/Thr | Shared Mem (B) | Stack / Spills | Driver Active Blocks/SM | Driver Warp Occupancy |
+|---|---:|---:|---:|---:|---:|
+| `fused_w4a16_gemv_kernel<128>` | 48 | 0 | 0B / 0s+0l | 4 | **100.0%** (`32/32`) |
+| `fused_paged_attn_dequant_int4_kernel<64>` | 46 | 2636 | 0B / 0s+0l | 4 | **100.0%** (`32/32`) |
+| `fused_paged_attn_dequant_int4_kernel<128>` | 55 | 5196 | 0B / 0s+0l | 4 | **100.0%** (`32/32`) |
+| `fused_paged_attn_dequant_int8_kernel<64>` | 46 | 2636 | 0B / 0s+0l | 4 | **100.0%** (`32/32`) |
+| `fused_paged_attn_dequant_int8_kernel<128>` | 53 | 5196 | 0B / 0s+0l | 4 | **100.0%** (`32/32`) |
+| `speculative_verify_kernel` | 64 | 68 | 0B / 0s+0l | 4 | **100.0%** (`32/32`) |
+
+### Native CUDA C++ Hardware Parity & CUDA-Event Latency (`specdec_cuda_bench`)
+
+| Kernel & Shape | Hardware Max Abs Error vs C++20 Ref | Mean Latency (µs) | Achieved HBM BW (GB/s) | % of T4 Peak (`320.06 GB/s`) |
+|---|---:|---:|---:|---:|
+| `paged_attn_int4` (`d=64`, `b=2, qh=8, kvh=2, seq=48`) | `0.000099` (`PASS`) | — | — | — |
+| `paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=128`) | `0.000074` (`PASS`) | `80.36` | `21.20` | `6.6%` |
+| `paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=512`) | — | `344.83` | `18.63` | `5.8%` |
+| `paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=1024`) | — | `640.17` | `19.86` | `6.2%` |
+| `paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=2048`) | — | `994.60` | `25.43` | `7.9%` |
+| `paged_attn_int8` (`b=8, qh=32, kvh=8, d=128, seq=48/512`) | `0.000068` (`PASS`) | `241.17` | `39.67` | `12.4%` |
+| `paged_attn_int8` (`b=8, qh=32, kvh=8, d=128, seq=2048`) | — | `1044.77` | `36.26` | `11.3%` |
+| `w4a16_gemv<128>` (`N=4096, K=4096`) | `0.003965` (`PASS`) | **`45.00`** | **`198.42`** | **`62.0%`** |
+| `w4a16_gemv<128>` (`N=11008, K=4096`) | — | **`118.85`** | **`201.81`** | **`63.1%`** |
+| `speculative_verify` (`b=16, K=6, V=32000`, greedy) | `exact` (`PASS`) | **`16.53`** | — | — |
+| `speculative_verify` (`b=16, K=6, V=32000`, stochastic) | `exact` (`PASS`) | `2505.53` | — | — |
+
+## 5. Live Nsight (`ncu`/`nsys`), CUDA Graph Launch & `torch.profiler` Telemetry
+
+- **Nsight Compute (`ncu --launch-count 12`) hardware counters on Tesla T4**:
+  For the `fused_paged_attn_dequant_int4_kernel<64>` parity launch (`(8, 2, 1)` grid = `16` blocks on `40` SMs), hardware PMU counters measured:
+  - `dram__bytes.sum`: `59.74–63.71 KB` (`~61.2 KB` across steady launches)
+  - `lts__t_sectors_op_read.sum`: `6,210–6,271` sectors (`L2` read transactions)
+  - `smsp__inst_executed.sum`: `116,704` instructions
+  - `sm__warps_active.avg.pct_of_peak_sustained_active`: `24.74–24.75%` (limited purely by the `16`-block parity grid on `40` SMs, vs `100.0%` resident warp capacity when the grid saturates all `40` SMs as in `w4a16_gemv`).
+- **Nsight Systems (`nsys`) CUDA API & Eager vs. CUDA Graph Launch Overhead (`1000` launches of `w4a16_gemv<128>`)**:
+  - `nsys cuda_api_sum`: `cudaLaunchKernel` averaged `5.53 µs` across `3,462` launches (`median 5.45 µs`); `cudaGraphLaunch` averaged `13.01 µs` across `110` 16-kernel graph replays.
+  - Amortized per-kernel host launch latency dropped **5.59x** under CUDA Graph capture: **`2.67 µs` eager CPU dispatch** (`55.94 µs` GPU wall) vs **`0.48 µs` CUDA Graph CPU dispatch** (`57.71 µs` amortized GPU).
+- **`torch.profiler` on live `Qwen/Qwen2.5-1.5B + Qwen/Qwen2.5-0.5B` adaptive decode (`32` tokens, eager Python HF on T4)**:
+  - `Self CPU time total`: **`1.999 s`** vs `Self CUDA time total`: **`461.837 ms`** (`76.9%` of wall time spent in host ATen dispatch across `6,815` `aten::linear`, `8,907` `aten::mul`, and `4,802` `aten::copy_` calls, quantifying why CUDA Graph capture / C++ scheduling eliminates the Python launch bottleneck).
+
+## 6. Live Triton `@triton.jit` GPU MODE Parity & Speedup vs. Unfused PyTorch (`Tesla T4`)
+
+Executed via `gpu_mode_submission/eval_harness.py --cuda-bench` and custom CUDA-event sweep on T4 (`triton 3.8.0`):
+- **GPU MODE Harness**: `paged_attn_int4_err=7.45e-08`, `w4a16_gemv_err=7.63e-06` (**PASS**, 50x CUDA eval = `172.11 ms`).
+
+| Triton Kernel & Shape | Max Abs Err vs FP32 Ref | Triton Latency (µs) | Unfused PyTorch (µs) | Speedup vs Unfused | Achieved HBM BW (GB/s) |
+|---|---:|---:|---:|---:|---:|
+| `_fused_paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=128`) | `3.05e-05` | `162.53` | `3788.32` | **23.31x** | `10.48` |
+| `_fused_paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=512`) | `1.53e-05` | `706.31` | `5042.30` | **7.14x** | `9.09` |
+| `_fused_paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=1024`) | `1.51e-05` | `1065.66` | `7825.69` | **7.34x** | `11.93` |
+| `_fused_paged_attn_int4` (`b=8, qh=32, kvh=8, d=128, seq=2048`) | `1.29e-05` | `2033.00` | `14845.19` | **7.30x** | `12.44` |
+| `_fused_w4a16_gemv` (`N=4096, K=4096, g=128`) | `3.90e-03` | `152.99` | `4359.45` | **28.50x** | `58.37` |
+| `_fused_w4a16_gemv` (`N=11008, K=4096, g=128`) | `3.90e-03` | `504.45` | `11686.67` | **23.17x** | `47.54` |
+
+*(Comparing Sections 4 and 6: our custom hand-tuned CUDA C++ kernels run **2.0x faster** than Triton on `paged_attn_int4` at `seq=128`/`2048` and **3.4–4.2x faster** on `w4a16_gemv`, reaching **63.1% of T4 peak HBM bandwidth**.)*
