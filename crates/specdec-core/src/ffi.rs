@@ -156,6 +156,7 @@ pub fn w4a16_gemv_cpu(
     y
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn verify_draft_tokens_cpp(
     draft_tokens: &[i32],
     target_probs: &[f32],

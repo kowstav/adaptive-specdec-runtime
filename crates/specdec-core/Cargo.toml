@@ -10,4 +10,3 @@ cpp-ffi = []
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
