@@ -3,14 +3,22 @@
 #include "specdec/paged_kv.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <random>
 #include <span>
 #include <vector>
+
+#define SPECDEC_CHECK(cond)                                                 \
+  do {                                                                      \
+    if (!(cond)) {                                                          \
+      std::fprintf(stderr, "CHECK FAILED (%s:%d): %s\n", __FILE__, __LINE__, #cond); \
+      std::abort();                                                         \
+    }                                                                       \
+  } while (false)
 
 namespace {
 
@@ -137,7 +145,7 @@ void test_paged_attention_shape(int32_t head_dim) {
     max_err_i8 = std::max(max_err_i8, std::abs(out_i8[i] - ref_out[i]));
   }
   std::printf("[cpp_test] head_dim=%d INT8 max_abs_err=%.6f\n", head_dim, max_err_i8);
-  assert(max_err_i8 < 0.015f);
+  SPECDEC_CHECK(max_err_i8 < 0.015f);
 
   // INT4 test via C ABI
   std::vector<uint8_t> k_i4(kv_slots * (head_dim / 2));
@@ -164,7 +172,7 @@ void test_paged_attention_shape(int32_t head_dim) {
     max_err_i4 = std::max(max_err_i4, std::abs(out_i4[i] - ref_out[i]));
   }
   std::printf("[cpp_test] head_dim=%d INT4 max_abs_err=%.6f\n", head_dim, max_err_i4);
-  assert(max_err_i4 < 0.08f);
+  SPECDEC_CHECK(max_err_i4 < 0.08f);
 }
 
 void test_w4a16_gemv() {
@@ -219,8 +227,8 @@ void test_w4a16_gemv() {
     max_quant_err = std::max(max_quant_err, std::abs(y_gemv[row] - exact_fp32_dot));
   }
   std::printf("[cpp_test] W4A16 GEMV exact_pack_err=%.8f fp32_quant_err=%.6f\n", max_pack_err, max_quant_err);
-  assert(max_pack_err < 1e-5f);
-  assert(max_quant_err < 0.75f);
+  SPECDEC_CHECK(max_pack_err < 1e-5f);
+  SPECDEC_CHECK(max_quant_err < 0.75f);
 }
 
 void test_lossless_speculative_verification() {
@@ -269,14 +277,14 @@ void test_lossless_speculative_verification() {
   }
   // df = 5, 99.9% quantile is 20.515
   std::printf("[cpp_test] Speculative verification chi2=%.3f (df=5, threshold<20.5)\n", chi2);
-  assert(chi2 < 20.5);
+  SPECDEC_CHECK(chi2 < 20.5);
 
   // Greedy check
   const int32_t draft_bad = 4;
   const int32_t emitted = specdec_verify_draft_tokens(
       &draft_bad, p_both.data(), q_draft.data(), &p_target[0], &p_target[0], 0.5f, out_toks, 1, V, 1);
-  assert(emitted == 1);
-  assert(out_toks[0] == 0);
+  SPECDEC_CHECK(emitted == 1);
+  SPECDEC_CHECK(out_toks[0] == 0);
 }
 
 } // namespace
