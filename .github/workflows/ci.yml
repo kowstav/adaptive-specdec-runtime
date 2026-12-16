@@ -1,0 +1,184 @@
+name: Adaptive SpecDec Runtime CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  cuda-cpp-verify:
+    name: CUDA C++20 Kernel Compilation, ptxas/SASS Profile & C++ Tests
+    runs-on: ubuntu-latest
+    container:
+      image: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build & analysis tools
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y --no-install-recommends cmake g++ python3 >/dev/null
+
+      - name: Build and run C++20 reference & C ABI tests
+        run: |
+          set -euo pipefail
+          cmake -B build/cpp -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cpp -j
+          ctest --test-dir build/cpp --output-on-failure
+
+      - name: Compile CUDA kernels across sm_80, sm_89, sm_90 with ptxas & cuobjdump SASS
+        run: |
+          set -euo pipefail
+          mkdir -p build/cuda sass
+          : > build/cuda/ptxas.log
+          for arch in sm_80 sm_89 sm_90; do
+            for cu in cpp/src/kernels/paged_kv_attention.cu cpp/src/kernels/fused_w4a16_gemv.cu cpp/src/kernels/speculative_verify.cu; do
+              base=$(basename "$cu" .cu)
+              cubin="build/cuda/${base}_${arch}.cubin"
+              echo "=== Compiling ${base}.cu for ${arch} ===" | tee -a build/cuda/ptxas.log
+              nvcc -std=c++20 -O3 -arch="${arch}" --use_fast_math -Xptxas=-v \
+                -Icpp/include -cubin "$cu" -o "$cubin" 2>&1 | tee -a build/cuda/ptxas.log
+              cuobjdump --dump-sass "$cubin" > "sass/${base}_${arch}.sass"
+            done
+          done
+
+      - name: Analyze ptxas occupancy, register spills, SASS mix, and GPU rooflines
+        run: |
+          set -euo pipefail
+          python3 profiling/analyze_ptxas.py \
+            --ptxas-log build/cuda/ptxas.log \
+            --sass-dir sass \
+            --out-md kernel-profile.md \
+            --out-json kernel-profile.json
+          python3 profiling/roofline_model.py --out-json roofline.json
+          cat kernel-profile.md
+
+      - name: Upload kernel profiling artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-profile
+          path: |
+            kernel-profile.md
+            kernel-profile.json
+            roofline.json
+            build/cuda/ptxas.log
+
+  rust-runtime-verify:
+    name: Rust Continuous-Batch Scheduler, C++ FFI Parity & Serving Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build C++20 static engine library for FFI
+        run: |
+          set -euo pipefail
+          cmake -B build/cpp -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cpp -j
+
+      - name: Format, Clippy, Unit Tests & C++ FFI Parity Tests
+        env:
+          SPECDEC_LIB_DIR: ${{ github.workspace }}/build/cpp
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo test --workspace --release --features specdec-core/cpp-ffi
+
+      - name: Run Adaptive vs Fixed Speculation Serving Benchmark Matrix
+        run: |
+          set -euo pipefail
+          cargo run --release -p specdec-cli -- bench \
+            --output serving-benchmark.md \
+            --json serving-benchmark.json
+          head -n 60 serving-benchmark.md
+
+      - name: Upload serving benchmark artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: serving-benchmark
+          path: |
+            serving-benchmark.md
+            serving-benchmark.json
+
+  pytorch-triton-parity:
+    name: PyTorch, Triton Kernels & Open-Weight Pythia Parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: python/requirements-ci.txt
+
+      - name: Install CPU PyTorch, Triton, and HuggingFace dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          python3 -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install -r python/requirements-ci.txt
+          python3 -m pip install triton || true
+          python3 -c "import torch, transformers; print('torch', torch.__version__, 'transformers', transformers.__version__)"
+
+      - name: Run Triton kernel, stochastic sampling, and open-weight Pythia parity pytest suite
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python
+          TOKENIZERS_PARALLELISM: "false"
+        run: |
+          set -euo pipefail
+          pytest -v python/tests/
+
+      - name: Run open-weight adaptive vs fixed evaluation report
+        env:
+          TOKENIZERS_PARALLELISM: "false"
+        run: |
+          set -euo pipefail
+          python3 benchmarks/run_parity_and_bench.py \
+            --out-md parity-report.md \
+            --out-json parity-report.json
+          cat parity-report.md
+
+      - name: Upload open-weight parity artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-report
+          path: |
+            parity-report.md
+            parity-report.json
+
+  gpu-mode-and-profiling-check:
+    name: GPU MODE Harness, Profiling Scripts & Upstream RFC Patch Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU PyTorch
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          python3 -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Verify GPU MODE eval harness, profiling scripts, HTTP dry-run & patch syntax
+        run: |
+          set -euo pipefail
+          python3 gpu_mode_submission/eval_harness.py --cpu-verify
+          bash -n profiling/run_ncu.sh profiling/run_nsys.sh
+          python3 benchmarks/vllm_comparison.py --dry-run
+          python3 profiling/roofline_model.py >/dev/null
+          test -s patches/vllm_adaptive_specdec_rfc.patch
+          grep -q "AdaptiveSpeculativeConfig\|adaptive_speculation" patches/vllm_adaptive_specdec_rfc.patch
+          echo "All harness, script, and patch checks passed."

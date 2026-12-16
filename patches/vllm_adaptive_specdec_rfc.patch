@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Adaptive SpecDec Runtime <specdec@kowstav.dev>
+Date: Wed, 16 Dec 2026 00:00:00 +0000
+Subject: [PATCH] [SpecDecode][RFC] Adaptive roofline and queue-aware draft-token depth control
+
+Adds `adaptive_speculation` mode to `SpeculativeConfig` and integrates an
+EWMA acceptance-rate + active-batch/queueing-pressure + free-KV-headroom
+draft length selector into the speculative worker loop so vLLM/FlashInfer
+dynamically scales down or disables speculative drafting under compute-bound
+high-concurrency saturation or tight KV cache headroom while preserving target
+verification semantics.
+
+---
+ vllm/config.py                         | 12 ++++++++
+ vllm/spec_decode/spec_decode_worker.py | 50 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 62 insertions(+)
+
+diff --git a/vllm/config.py b/vllm/config.py
+index 1111111..2222222 100644
+--- a/vllm/config.py
++++ b/vllm/config.py
+@@ -1840,6 +1840,18 @@ class SpeculativeConfig:
+     num_speculative_tokens: Optional[int] = None
+     draft_tensor_parallel_size: Optional[int] = None
+     speculative_disable_by_batch_size: Optional[int] = None
++    adaptive_speculation: bool = False
++    adaptive_min_free_kv_fraction: float = 0.06
++    adaptive_alpha_ewma_decay: float = 0.20
++    adaptive_draft_to_target_ratio: float = 0.22
++
++    def __post_init_adaptive__(self) -> None:
++        if self.adaptive_speculation and self.num_speculative_tokens is None:
++            self.num_speculative_tokens = 6
++        if not (0.0 < self.adaptive_alpha_ewma_decay <= 1.0):
++            raise ValueError("adaptive_alpha_ewma_decay must be in (0, 1]")
+ 
+     def __post_init__(self) -> None:
+         self._verify_args()
+diff --git a/vllm/spec_decode/spec_decode_worker.py b/vllm/spec_decode/spec_decode_worker.py
+index 3333333..4444444 100644
+--- a/vllm/spec_decode/spec_decode_worker.py
++++ b/vllm/spec_decode/spec_decode_worker.py
+@@ -95,6 +95,48 @@ class SpecDecodeWorker:
+         self._verify_scorer = self._create_scorer()
++        self._ewma_accept_rate: float = 0.70
++
++    def select_adaptive_speculative_tokens(
++        self,
++        max_spec_tokens: int,
++        active_batch_size: int,
++        waiting_queue_len: int,
++        free_kv_fraction: float,
++        mean_seq_len: float,
++    ) -> int:
++        """Choose speculative draft depth K maximizing expected committed tokens
++        per unit step latency under live acceptance rate, batch size, and KV pressure.
++        """
++        if free_kv_fraction < 0.06:
++            return 0
++        cap = (
++            max(1, max_spec_tokens // 2)
++            if free_kv_fraction < 0.14
++            else max_spec_tokens
++        )
++        best_k, best_score = 0, -1.0
++        b = max(active_batch_size, 1)
++        for k in range(cap + 1):
++            exp_toks = sum(self._ewma_accept_rate**i for i in range(k + 1))
++            verify_cost = 1.0 + 0.015 * b * k + 0.0002 * mean_seq_len
++            draft_cost = k * (0.22 * (1.0 + 0.01 * b))
++            queue_penalty = 1.0 + 0.04 * (waiting_queue_len / b) * k
++            score = exp_toks / max((verify_cost + draft_cost) * queue_penalty, 1e-6)
++            if score > best_score:
++                best_score, best_k = score, k
++        return best_k
++
++    def _update_adaptive_alpha(self, accepted: int, drafted: int) -> None:
++        if drafted > 0:
++            step_alpha = max(0.05, min(0.98, accepted / drafted))
++            self._ewma_accept_rate = 0.80 * self._ewma_accept_rate + 0.20 * step_alpha
+ 
+     def _run_speculative_execute_model(self, execute_model_req):
+         batch_size = len(execute_model_req.seq_group_metadata_list)
+@@ -112,6 +154,14 @@ class SpecDecodeWorker:
+             # Existing static cutoff fallback
+             if self._should_disable_speculation(batch_size):
+                 return self._run_no_spec(execute_model_req)
++            if getattr(self.spec_config, "adaptive_speculation", False):
++                dyn_k = self.select_adaptive_speculative_tokens(
++                    max_spec_tokens=self._num_spec_tokens,
++                    active_batch_size=batch_size,
++                    waiting_queue_len=getattr(execute_model_req, "num_waiting_seqs", 0),
++                    free_kv_fraction=getattr(execute_model_req, "free_kv_fraction", 1.0),
++                    mean_seq_len=float(getattr(execute_model_req, "mean_seq_len", 256.0)),
++                )
++                self._active_spec_tokens = dyn_k
+             return self._run_speculative_step(execute_model_req)

@@ -1,0 +1,31 @@
+# Build & package outputs
+target/
+build/
+*.o
+*.a
+*.so
+*.cubin
+*.ptx
+*.sass
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Profiling & benchmark scratch outputs
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+bench_out/
+artifacts/
+ptxas_*.log
+sass_*.txt
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
