@@ -98,7 +98,7 @@ pub fn run_full_benchmark_suite() -> BenchmarkReport {
     }
 
     BenchmarkReport {
-        hardware: gpus,
+        hardware: gpus.to_vec(),
         sweep_rows,
         regime_rows,
     }
