@@ -11,6 +11,9 @@ jobs:
   cuda-cpp-verify:
     name: CUDA C++20 Kernel Compilation, ptxas/SASS Profile & C++ Tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
     container:
       image: nvidia/cuda:12.4.1-devel-ubuntu22.04
     steps:

@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from .adaptive_policy import AdaptiveDraftPolicy, FixedDraftPolicy
 from .sampling import speculative_verify_step
@@ -59,6 +58,16 @@ class LogicalPagedKvPool:
 def _crop_past_kv(past_kv, keep_len: int):
     if past_kv is None:
         return None
+    if hasattr(past_kv, "get_seq_length") and hasattr(past_kv, "crop"):
+        cur_len = int(past_kv.get_seq_length())
+        if keep_len >= cur_len:
+            return past_kv
+        delta = cur_len - keep_len
+        try:
+            past_kv.crop(-delta)
+        except ValueError:
+            past_kv.crop(keep_len)
+        return past_kv
     if hasattr(past_kv, "crop"):
         past_kv.crop(keep_len)
         return past_kv
@@ -97,6 +106,8 @@ class SpecDecRuntime:
         total_kv_blocks: int = 512,
         block_size: int = 16,
     ) -> None:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         if dtype is None:

@@ -21,7 +21,6 @@ void paged_attention_gqa_impl(
     LoadKVFn&& load_kv_pair) {
   const int32_t head_dim = cfg.head_dim;
   const int32_t num_q_heads = cfg.num_q_heads;
-  const int32_t num_kv_heads = cfg.num_kv_heads;
   const int32_t block_size = cfg.block_size;
   const int32_t gqa_ratio = cfg.gqa_ratio();
   const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(head_dim));

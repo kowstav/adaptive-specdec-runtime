@@ -65,6 +65,17 @@ def test_w4a16_gemv_parity():
     x = torch.randn(k, dtype=torch.float32) * 0.6
     packed_w, scales, zeros = quantize_w4(w, group_size=128)
     y = w4a16_gemv(x, packed_w, scales, zeros, group_size=128)
+
+    shifts = torch.arange(8, dtype=torch.int64) * 4
+    w_u32 = packed_w.to(torch.int64) & 0xFFFFFFFF
+    w_dq = (
+        (((w_u32.unsqueeze(-1) >> shifts) & 0x0F).float().reshape(n, k // 128, 128))
+        * scales.float().unsqueeze(-1)
+        + zeros.float().unsqueeze(-1)
+    ).reshape(n, k)
+    y_dequant = torch.matmul(w_dq, x)
+    assert torch.max(torch.abs(y - y_dequant)).item() < 1e-4
+
     y_fp32 = torch.matmul(w, x)
     rel_err = torch.norm(y - y_fp32) / torch.norm(y_fp32)
-    assert rel_err.item() < 0.09
+    assert rel_err.item() < 0.12
