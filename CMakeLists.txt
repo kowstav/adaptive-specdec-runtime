@@ -40,6 +40,14 @@ if(SPECDEC_BUILD_CUDA)
   target_compile_options(specdec_cuda_kernels PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-O3;--use_fast_math;-Xptxas=-v>
   )
+
+  add_executable(specdec_cuda_bench
+    cpp/tests/test_cuda_kernels.cu
+  )
+  target_link_libraries(specdec_cuda_bench PRIVATE specdec_cuda_kernels specdec_engine)
+  target_compile_options(specdec_cuda_bench PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3;--use_fast_math>
+  )
 endif()
 
 enable_testing()

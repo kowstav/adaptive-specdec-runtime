@@ -69,6 +69,8 @@ fused_paged_attn_dequant_int4_kernel(
   __shared__ float smem_acc[HEAD_DIM];
   __shared__ float smem_scores[BLOCK_SIZE];
   __shared__ float smem_v_accum[kWarpsPerBlock][HEAD_DIM];
+  __shared__ float smem_running_max;
+  __shared__ float smem_running_sum;
 
   const half* q_ptr = q + (static_cast<int64_t>(batch_idx) * num_q_heads + q_head) * HEAD_DIM;
   half* out_ptr = out + (static_cast<int64_t>(batch_idx) * num_q_heads + q_head) * HEAD_DIM;
@@ -76,6 +78,10 @@ fused_paged_attn_dequant_int4_kernel(
   for (int d = tid; d < HEAD_DIM; d += kThreadsPerBlock) {
     smem_q[d] = __half2float(q_ptr[d]) * softmax_scale;
     smem_acc[d] = 0.0f;
+  }
+  if (tid == 0) {
+    smem_running_max = -1e30f;
+    smem_running_sum = 0.0f;
   }
   __syncthreads();
 
@@ -94,8 +100,6 @@ fused_paged_attn_dequant_int4_kernel(
     q_reg[i] = smem_q[d];
   }
 
-  float running_max = -1e30f;
-  float running_sum = 0.0f;
   const int32_t num_logical_blocks = (seq_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
   const int32_t* req_blocks = block_tables + static_cast<int64_t>(batch_idx) * max_blocks_per_seq;
 
@@ -147,7 +151,6 @@ fused_paged_attn_dequant_int4_kernel(
 
     // Step 2: Compute block local max and softmax update across warp 0.
     __shared__ float smem_rescale;
-    __shared__ float smem_new_sum;
     if (warp_id == 0 && lane_id < BLOCK_SIZE) {
       float s = (lane_id < valid_tokens) ? smem_scores[lane_id] : -1e30f;
       float bmax = s;
@@ -155,8 +158,10 @@ fused_paged_attn_dequant_int4_kernel(
       for (int off = 8; off > 0; off >>= 1) {
         bmax = fmaxf(bmax, __shfl_xor_sync(0x0000FFFFu, bmax, off));
       }
-      const float new_max = fmaxf(running_max, bmax);
-      const float rescale = fast_expf(running_max - new_max);
+      const float prev_max = smem_running_max;
+      __syncwarp(0x0000FFFFu);
+      const float new_max = fmaxf(prev_max, bmax);
+      const float rescale = fast_expf(prev_max - new_max);
       const float prob = (lane_id < valid_tokens) ? fast_expf(s - new_max) : 0.0f;
       smem_scores[lane_id] = prob;
 
@@ -167,15 +172,11 @@ fused_paged_attn_dequant_int4_kernel(
       }
       if (lane_id == 0) {
         smem_rescale = rescale;
-        smem_new_sum = running_sum * rescale + bsum;
-        running_max = new_max;
+        smem_running_sum = smem_running_sum * rescale + bsum;
+        smem_running_max = new_max;
       }
     }
     __syncthreads();
-
-    if (warp_id == 0 && lane_id == 0) {
-      running_sum = smem_new_sum;
-    }
 
     // Step 3: Accumulate weighted V with fused INT4 dequantization across warps.
     float v_acc[kElemsPerThread];
@@ -229,7 +230,7 @@ fused_paged_attn_dequant_int4_kernel(
     __syncthreads();
   }
 
-  const float inv_sum = (running_sum > 0.0f) ? (1.0f / running_sum) : 0.0f;
+  const float inv_sum = (smem_running_sum > 0.0f) ? (1.0f / smem_running_sum) : 0.0f;
   for (int d = tid; d < HEAD_DIM; d += kThreadsPerBlock) {
     out_ptr[d] = __float2half(smem_acc[d] * inv_sum);
   }
@@ -274,6 +275,8 @@ fused_paged_attn_dequant_int8_kernel(
   __shared__ float smem_acc[HEAD_DIM];
   __shared__ float smem_scores[BLOCK_SIZE];
   __shared__ float smem_v_accum[kWarpsPerBlock][HEAD_DIM];
+  __shared__ float smem_running_max;
+  __shared__ float smem_running_sum;
 
   const half* q_ptr = q + (static_cast<int64_t>(batch_idx) * num_q_heads + q_head) * HEAD_DIM;
   half* out_ptr = out + (static_cast<int64_t>(batch_idx) * num_q_heads + q_head) * HEAD_DIM;
@@ -281,6 +284,10 @@ fused_paged_attn_dequant_int8_kernel(
   for (int d = tid; d < HEAD_DIM; d += kThreadsPerBlock) {
     smem_q[d] = __half2float(q_ptr[d]) * softmax_scale;
     smem_acc[d] = 0.0f;
+  }
+  if (tid == 0) {
+    smem_running_max = -1e30f;
+    smem_running_sum = 0.0f;
   }
   __syncthreads();
 
@@ -297,8 +304,6 @@ fused_paged_attn_dequant_int8_kernel(
     q_reg[i] = smem_q[lane_id * kElemsPerThread + i];
   }
 
-  float running_max = -1e30f;
-  float running_sum = 0.0f;
   const int32_t num_logical_blocks = (seq_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
   const int32_t* req_blocks = block_tables + static_cast<int64_t>(batch_idx) * max_blocks_per_seq;
 
@@ -331,7 +336,6 @@ fused_paged_attn_dequant_int8_kernel(
     __syncthreads();
 
     __shared__ float smem_rescale;
-    __shared__ float smem_new_sum;
     if (warp_id == 0 && lane_id < BLOCK_SIZE) {
       float s = (lane_id < valid_tokens) ? smem_scores[lane_id] : -1e30f;
       float bmax = s;
@@ -339,8 +343,10 @@ fused_paged_attn_dequant_int8_kernel(
       for (int off = 8; off > 0; off >>= 1) {
         bmax = fmaxf(bmax, __shfl_xor_sync(0x0000FFFFu, bmax, off));
       }
-      const float new_max = fmaxf(running_max, bmax);
-      const float rescale = fast_expf(running_max - new_max);
+      const float prev_max = smem_running_max;
+      __syncwarp(0x0000FFFFu);
+      const float new_max = fmaxf(prev_max, bmax);
+      const float rescale = fast_expf(prev_max - new_max);
       const float prob = (lane_id < valid_tokens) ? fast_expf(s - new_max) : 0.0f;
       smem_scores[lane_id] = prob;
 
@@ -351,15 +357,11 @@ fused_paged_attn_dequant_int8_kernel(
       }
       if (lane_id == 0) {
         smem_rescale = rescale;
-        smem_new_sum = running_sum * rescale + bsum;
-        running_max = new_max;
+        smem_running_sum = smem_running_sum * rescale + bsum;
+        smem_running_max = new_max;
       }
     }
     __syncthreads();
-
-    if (warp_id == 0 && lane_id == 0) {
-      running_sum = smem_new_sum;
-    }
 
     float v_acc[kElemsPerThread];
     #pragma unroll
@@ -400,7 +402,7 @@ fused_paged_attn_dequant_int8_kernel(
     __syncthreads();
   }
 
-  const float inv_sum = (running_sum > 0.0f) ? (1.0f / running_sum) : 0.0f;
+  const float inv_sum = (smem_running_sum > 0.0f) ? (1.0f / smem_running_sum) : 0.0f;
   for (int d = tid; d < HEAD_DIM; d += kThreadsPerBlock) {
     out_ptr[d] = __float2half(smem_acc[d] * inv_sum);
   }
@@ -464,6 +466,28 @@ void launch_paged_attn_int8(
         q, k_cache, v_cache, k_scales, v_scales,
         block_tables, seq_lens, out, max_blocks_per_seq, num_kv_heads, num_q_heads, softmax_scale);
   }
+}
+
+int query_paged_attn_max_active_blocks(bool is_int8, int head_dim) {
+  int max_blocks = 0;
+  if (is_int8) {
+    if (head_dim == 128) {
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+          &max_blocks, fused_paged_attn_dequant_int8_kernel<128, 16, 16>, kThreadsPerBlock, 0);
+    } else {
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+          &max_blocks, fused_paged_attn_dequant_int8_kernel<64, 16, 16>, kThreadsPerBlock, 0);
+    }
+  } else {
+    if (head_dim == 128) {
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+          &max_blocks, fused_paged_attn_dequant_int4_kernel<128, 16, 16>, kThreadsPerBlock, 0);
+    } else {
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+          &max_blocks, fused_paged_attn_dequant_int4_kernel<64, 16, 16>, kThreadsPerBlock, 0);
+    }
+  }
+  return max_blocks;
 }
 
 } // namespace cuda

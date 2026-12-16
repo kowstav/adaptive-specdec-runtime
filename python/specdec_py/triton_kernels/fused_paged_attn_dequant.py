@@ -108,9 +108,12 @@ if HAS_TRITON:
         stride_qb,
         stride_qh,
         stride_blk_b,
-        stride_kvh,
-        stride_tok,
-        max_blocks,
+        stride_k_blk,
+        stride_k_h,
+        stride_k_t,
+        stride_s_blk,
+        stride_s_h,
+        stride_s_t,
         gqa_ratio,
         softmax_scale,
         BLOCK_SIZE: tl.constexpr,
@@ -119,7 +122,7 @@ if HAS_TRITON:
     ):
         batch_idx = tl.program_id(0)
         q_head = tl.program_id(1)
-        kv_head = q_head // gqa_ratio
+        kv_head = (q_head // gqa_ratio).to(tl.int64)
         seq_len = tl.load(seq_lens_ptr + batch_idx)
 
         offs_half = tl.arange(0, HEAD_DIM // 2)
@@ -134,13 +137,13 @@ if HAS_TRITON:
 
         num_blocks = (seq_len + BLOCK_SIZE - 1) // BLOCK_SIZE
         for lb in range(0, num_blocks):
-            phys_blk = tl.load(block_tables_ptr + batch_idx * stride_blk_b + lb)
+            phys_blk = tl.load(block_tables_ptr + batch_idx * stride_blk_b + lb).to(tl.int64)
             blk_start = lb * BLOCK_SIZE
             for t in range(0, BLOCK_SIZE):
                 tok_idx = blk_start + t
                 if tok_idx < seq_len:
-                    slot_base = phys_blk * stride_kvh * BLOCK_SIZE + kv_head * BLOCK_SIZE * (HEAD_DIM // 2) + t * (HEAD_DIM // 2)
-                    meta_base = phys_blk * stride_kvh * BLOCK_SIZE // (HEAD_DIM // 2) * (HEAD_DIM // GROUP_SIZE) + kv_head * BLOCK_SIZE * (HEAD_DIM // GROUP_SIZE) + t * (HEAD_DIM // GROUP_SIZE)
+                    slot_base = phys_blk * stride_k_blk + kv_head * stride_k_h + t * stride_k_t
+                    meta_base = phys_blk * stride_s_blk + kv_head * stride_s_h + t * stride_s_t
                     kb = tl.load(k_cache_ptr + slot_base + offs_half).to(tl.uint32)
                     ks = tl.load(k_scales_ptr + meta_base + offs_grp).to(tl.float32)
                     kz = tl.load(k_zeros_ptr + meta_base + offs_grp).to(tl.float32)
@@ -211,9 +214,12 @@ def paged_attn_dequant(
             q.stride(0),
             q.stride(1),
             block_tables.stride(0),
-            num_kv_heads,
-            head_dim // 2,
-            block_tables.shape[1],
+            k_cache.stride(0),
+            k_cache.stride(1),
+            k_cache.stride(2),
+            k_scales.stride(0),
+            k_scales.stride(1),
+            k_scales.stride(2),
             gqa_ratio,
             scale,
             BLOCK_SIZE=block_size,

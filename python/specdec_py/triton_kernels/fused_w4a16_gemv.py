@@ -61,7 +61,7 @@ if HAS_TRITON:
         words_per_row = K // 8
         groups_per_row = K // GROUP_SIZE
         acc = 0.0
-        shifts = tl.arange(0, 8) * 4
+        shifts = (tl.arange(0, 8) * 4).to(tl.uint32)
         for w_start in range(0, words_per_row, BLOCK_K_WORDS):
             w_offs = w_start + tl.arange(0, BLOCK_K_WORDS)
             mask = w_offs < words_per_row

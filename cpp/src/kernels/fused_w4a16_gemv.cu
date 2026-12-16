@@ -91,5 +91,12 @@ void launch_w4a16_gemv(
       x, packed_w, scales, zeros, y, n, k);
 }
 
+int query_w4a16_gemv_max_active_blocks() {
+  int max_blocks = 0;
+  cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+      &max_blocks, fused_w4a16_gemv_kernel<128>, kThreadsPerBlock, 0);
+  return max_blocks;
+}
+
 } // namespace cuda
 } // namespace specdec

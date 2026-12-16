@@ -27,12 +27,25 @@ def main() -> None:
     parser.add_argument("--target-model", default="EleutherAI/pythia-70m")
     parser.add_argument("--draft-model", default="EleutherAI/pythia-14m")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument(
+        "--dtype",
+        default="auto",
+        choices=["auto", "float32", "float16", "bfloat16"],
+    )
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--out-md", default="parity-report.md")
     parser.add_argument("--out-json", default="parity-report.json")
     args = parser.parse_args()
 
-    dtype = torch.float16 if args.device == "cuda" else torch.float32
+    dtype_map = {
+        "float32": torch.float32,
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+    }
+    if args.dtype == "auto":
+        dtype = torch.float16 if args.device == "cuda" else torch.float32
+    else:
+        dtype = dtype_map[args.dtype]
     runtime = SpecDecRuntime(
         target_model_id=args.target_model,
         draft_model_id=args.draft_model,

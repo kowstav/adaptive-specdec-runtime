@@ -264,5 +264,12 @@ void launch_speculative_verify(
       out_tokens, out_accepted_lens, draft_len, vocab_size, greedy ? 1 : 0);
 }
 
+int query_spec_verify_max_active_blocks() {
+  int max_blocks = 0;
+  cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+      &max_blocks, speculative_verify_kernel, kThreadsPerBlock, 0);
+  return max_blocks;
+}
+
 } // namespace cuda
 } // namespace specdec
