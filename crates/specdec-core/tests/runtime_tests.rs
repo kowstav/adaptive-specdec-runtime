@@ -42,7 +42,10 @@ fn adaptive_policy_responds_to_alpha_queue_and_vram() {
         policy.observe_step(7, 8);
     }
     let k_high = policy.choose_depth(&low_pressure);
-    assert!(k_high >= 4, "expected deep drafting when batch=1 and alpha is high, got {k_high}");
+    assert!(
+        k_high >= 4,
+        "expected deep drafting when batch=1 and alpha is high, got {k_high}"
+    );
 
     // Under high batch + waiting queue + low alpha, depth should shrink significantly
     for _ in 0..30 {
@@ -57,7 +60,10 @@ fn adaptive_policy_responds_to_alpha_queue_and_vram() {
         gpu: GpuSpec::a100_80gb(),
     };
     let k_low = policy.choose_depth(&high_pressure);
-    assert!(k_low < k_high, "expected smaller k={k_low} < k_high={k_high}");
+    assert!(
+        k_low < k_high,
+        "expected smaller k={k_low} < k_high={k_high}"
+    );
 
     // Near-OOM clamping disables drafting cleanly
     let oom_obs = PolicyObservation {
@@ -160,7 +166,22 @@ fn rust_cpp_ffi_roundtrip_parity() {
     let block_tables = vec![0i32];
     let seq_lens = vec![12i32];
     let out = ffi::paged_attn_int4_cpu(
-        &q, &k_i4, &k_i4, &ks, &kz, &ks, &kz, &block_tables, &seq_lens, 1, 1, 16, 2, 4, 64, 16,
+        &q,
+        &k_i4,
+        &k_i4,
+        &ks,
+        &kz,
+        &ks,
+        &kz,
+        &block_tables,
+        &seq_lens,
+        1,
+        1,
+        16,
+        2,
+        4,
+        64,
+        16,
     );
     assert_eq!(out.len(), 4 * 64);
     assert!(out.iter().all(|v| v.is_finite()));
@@ -177,16 +198,8 @@ fn rust_cpp_ffi_roundtrip_parity() {
         0.5,
         true,
     );
-    let cpp_out = ffi::verify_draft_tokens_cpp(
-        &[1],
-        &p_target,
-        &q_draft,
-        &[0.5],
-        &[0.5],
-        0.5,
-        3,
-        true,
-    );
+    let cpp_out =
+        ffi::verify_draft_tokens_cpp(&[1], &p_target, &q_draft, &[0.5], &[0.5], 0.5, 3, true);
     assert_eq!(
         cpp_out,
         rust_out

@@ -69,17 +69,15 @@ pub fn run_full_benchmark_suite() -> BenchmarkReport {
         ("mixed-regime (a=0.35/0.86)", vec![0.35, 0.86]),
         ("low-alpha (creative, a=0.32)", vec![0.32]),
     ];
-    let gpus = [GpuSpec::a100_80gb(), GpuSpec::h100_80gb(), GpuSpec::l4_24gb()];
+    let gpus = [
+        GpuSpec::a100_80gb(),
+        GpuSpec::h100_80gb(),
+        GpuSpec::l4_24gb(),
+    ];
     for gpu in &gpus {
         for (_rname, alphas) in &regimes {
             let workload = ContinuousBatchScheduler::build_workload(
-                "regime",
-                16,
-                512,
-                512,
-                32,
-                alphas,
-                1500.0,
+                "regime", 16, 512, 512, 32, alphas, 1500.0,
             );
             let cfg = SchedulerConfig {
                 gpu: gpu.clone(),
@@ -131,7 +129,9 @@ pub fn render_markdown(report: &BenchmarkReport) -> String {
         ));
     }
 
-    out.push_str("\n## Hardware & Acceptance Regime Comparison (`Conc=16`, `SeqLen=1024`, `INT4 KV`)\n\n");
+    out.push_str(
+        "\n## Hardware & Acceptance Regime Comparison (`Conc=16`, `SeqLen=1024`, `INT4 KV`)\n\n",
+    );
     out.push_str("| GPU | Policy | Emp Alpha | Mean K | TPOT mean (ms) | Tokens/s | Goodput (req/s) | Cost ($/1M tok) |\n");
     out.push_str("|---|---|---:|---:|---:|---:|---:|---:|\n");
     for row in &report.regime_rows {

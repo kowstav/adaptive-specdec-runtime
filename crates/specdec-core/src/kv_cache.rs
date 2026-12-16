@@ -58,7 +58,8 @@ impl PagedKvManager {
     ) -> Self {
         let free_blocks: Vec<usize> = (0..total_blocks).rev().collect();
         let elems_per_block = 2 * num_kv_layers * num_kv_heads * block_size * head_dim;
-        let bytes_per_block = ((elems_per_block as f64) * precision.bytes_per_elem()).ceil() as usize;
+        let bytes_per_block =
+            ((elems_per_block as f64) * precision.bytes_per_elem()).ceil() as usize;
         Self {
             total_blocks,
             block_size,
@@ -220,7 +221,9 @@ impl PagedKvManager {
         }
         for &blk in &self.free_blocks {
             if !seen.insert(blk) {
-                return Err(format!("free block {blk} collides with allocated or duplicate"));
+                return Err(format!(
+                    "free block {blk} collides with allocated or duplicate"
+                ));
             }
         }
         if allocated + self.free_blocks.len() != self.total_blocks {

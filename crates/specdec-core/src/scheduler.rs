@@ -204,9 +204,13 @@ impl ContinuousBatchScheduler {
             for req in &mut active {
                 if req.prefill_done < req.spec.prompt_len {
                     did_prefill = true;
-                    let chunk = (req.spec.prompt_len - req.prefill_done).min(cfg.chunk_prefill_size);
+                    let chunk =
+                        (req.spec.prompt_len - req.prefill_done).min(cfg.chunk_prefill_size);
                     let target_toks = req.prefill_done + chunk;
-                    if kv.ensure_capacity_for_tokens(req.spec.id, target_toks).is_ok() {
+                    if kv
+                        .ensure_capacity_for_tokens(req.spec.id, target_toks)
+                        .is_ok()
+                    {
                         req.prefill_done = target_toks;
                         prefill_toks += chunk;
                     }
@@ -214,8 +218,10 @@ impl ContinuousBatchScheduler {
             }
             if did_prefill && prefill_toks > 0 {
                 let prefill_flops = (prefill_toks as f64) * roof.target_flops_per_token;
-                let prefill_mem_bytes =
-                    roof.target_param_bytes + (prefill_toks as f64) * 2.0 * (cfg.num_kv_layers as f64)
+                let prefill_mem_bytes = roof.target_param_bytes
+                    + (prefill_toks as f64)
+                        * 2.0
+                        * (cfg.num_kv_layers as f64)
                         * (cfg.num_kv_heads as f64)
                         * (cfg.head_dim as f64)
                         * cfg.kv_precision.bytes_per_elem();
@@ -353,10 +359,7 @@ impl ContinuousBatchScheduler {
 
         let mut ttfts_ms: Vec<f64> = finished
             .iter()
-            .filter_map(|r| {
-                r.first_token_us
-                    .map(|t| (t - r.spec.arrival_us) / 1000.0)
-            })
+            .filter_map(|r| r.first_token_us.map(|t| (t - r.spec.arrival_us) / 1000.0))
             .collect();
         let mut tpots_ms: Vec<f64> = finished
             .iter()

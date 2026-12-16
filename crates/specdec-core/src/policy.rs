@@ -51,7 +51,8 @@ impl DraftPolicy for FixedDraftPolicy {
 
     fn observe_step(&mut self, accepted_draft_tokens: usize, drafted_tokens: usize) {
         if drafted_tokens > 0 {
-            let step_alpha = (accepted_draft_tokens as f64 / drafted_tokens as f64).clamp(0.05, 0.98);
+            let step_alpha =
+                (accepted_draft_tokens as f64 / drafted_tokens as f64).clamp(0.05, 0.98);
             self.ewma_alpha = 0.8 * self.ewma_alpha + 0.2 * step_alpha;
         }
     }

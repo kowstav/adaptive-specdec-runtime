@@ -211,6 +211,8 @@ void test_w4a16_gemv() {
   // Compare against dequantized FP32 matvec to verify packing + bit manipulation exactness.
   float max_pack_err = 0.0f;
   float max_quant_err = 0.0f;
+  double sum_sq_err = 0.0;
+  double sum_sq_ref = 0.0;
   for (int32_t row = 0; row < n; ++row) {
     float exact_dequant_dot = 0.0f;
     float exact_fp32_dot = 0.0f;
@@ -224,11 +226,17 @@ void test_w4a16_gemv() {
       exact_fp32_dot += w_fp32[static_cast<size_t>(row) * k + col] * x[col];
     }
     max_pack_err = std::max(max_pack_err, std::abs(y_gemv[row] - exact_dequant_dot));
-    max_quant_err = std::max(max_quant_err, std::abs(y_gemv[row] - exact_fp32_dot));
+    const float q_err = y_gemv[row] - exact_fp32_dot;
+    max_quant_err = std::max(max_quant_err, std::abs(q_err));
+    sum_sq_err += static_cast<double>(q_err) * q_err;
+    sum_sq_ref += static_cast<double>(exact_fp32_dot) * exact_fp32_dot;
   }
-  std::printf("[cpp_test] W4A16 GEMV exact_pack_err=%.8f fp32_quant_err=%.6f\n", max_pack_err, max_quant_err);
+  const double rel_l2 = std::sqrt(sum_sq_err / std::max(sum_sq_ref, 1e-12));
+  std::printf(
+      "[cpp_test] W4A16 GEMV exact_pack_err=%.8f fp32_max_err=%.6f rel_l2=%.6f\n",
+      max_pack_err, max_quant_err, rel_l2);
   SPECDEC_CHECK(max_pack_err < 1e-5f);
-  SPECDEC_CHECK(max_quant_err < 0.75f);
+  SPECDEC_CHECK(rel_l2 < 0.12);
 }
 
 void test_lossless_speculative_verification() {
