@@ -13,6 +13,11 @@ A single-GPU speculative-decoding inference runtime combining **CUDA C++20 kerne
 | Profiling & Roofline | [`profiling/`](profiling/analyze_ptxas.py) | `nvcc -Xptxas=-v` & `cuobjdump --dump-sass` analyzer, A100/H100/L4 roofline model, and turnkey `ncu` / `nsys` scripts |
 | GPU MODE & Upstream Patch | [`gpu_mode_submission/`](gpu_mode_submission/submission.py), [`patches/`](patches/vllm_adaptive_specdec_rfc.patch) | Competitive `custom_kernel(data)` submission + vLLM/FlashInfer adaptive speculation RFC patch |
 
+- **CI-Verified Open-Weight Parity & Kernel Profiling (Run [`49844855623`](https://github.com/kowstav/adaptive-specdec-runtime/actions/runs/49844855623))**:
+  - `12/12` exact HuggingFace greedy token parity across `EleutherAI/pythia-70m` + `EleutherAI/pythia-14m` (`target-only`, `fixed-k2`, `fixed-k4`, `adaptive`), plus C++/Rust/SciPy chi-squared parity for stochastic rejection sampling.
+  - `18/18` CUDA kernel compilations (`sm_80`, `sm_89`, `sm_90`) in `nvcc 12.4` with **0 register spills**, up to **100.0% theoretical warp occupancy** (`fused_w4a16_gemv<128>` on `sm_89`, `39` regs/thr), and **2.65x HBM bandwidth transaction reduction** (`INT4` vs `FP16` KV).
+  - Adaptive speculation achieves up to **1.95x higher throughput** and **47.6% lower cost/1M tokens** vs `fixed-k8` under high batch saturation (`conc=64`), and **3.02x higher throughput** / **3.39x higher goodput** under low-acceptance shift ($\alpha=0.32$, [`docs/BENCHMARK_AND_PARITY_REPORT.md`](docs/BENCHMARK_AND_PARITY_REPORT.md)).
+
 ## Quickstart
 
 ```bash
